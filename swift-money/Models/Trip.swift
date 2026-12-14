@@ -72,6 +72,24 @@ final class Trip {
         participants.count > 1
     }
 
+    var startOfTripDay: Date {
+        Calendar.current.startOfDay(for: startDate)
+    }
+
+    func hasNotStarted(asOf referenceDate: Date = Date()) -> Bool {
+        startOfTripDay > Calendar.current.startOfDay(for: referenceDate)
+    }
+
+    func daysUntilStart(asOf referenceDate: Date = Date()) -> Int {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: referenceDate)
+        return max(0, calendar.dateComponents([.day], from: today, to: startOfTripDay).day ?? 0)
+    }
+
+    func canAddExpenses(asOf referenceDate: Date = Date()) -> Bool {
+        !isArchived && !hasNotStarted(asOf: referenceDate)
+    }
+
     var totalSpent: Double {
         expenses.reduce(0) { $0 + $1.amount }
     }

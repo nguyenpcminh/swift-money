@@ -4,6 +4,7 @@ import SwiftUI
 
 struct ExpenseHistoryView: View {
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.scenePhase) private var scenePhase
 
     let trip: Trip
     let onOpenTrips: () -> Void
@@ -12,6 +13,7 @@ struct ExpenseHistoryView: View {
     @State private var searchText = ""
     @State private var selectedCategoryFilter: ExpenseCategory?
     @State private var selectedPayerFilter: String?
+    @State private var referenceDate: Date = Date()
     @State private var editingExpense: Expense?
     @State private var toast: ToastMessage?
     @State private var toastDismissTask: Task<Void, Never>?
@@ -136,12 +138,14 @@ struct ExpenseHistoryView: View {
                                             }
                                         }
                                         .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                                            Button {
-                                                duplicateExpense(expense)
-                                            } label: {
-                                                Label("Chi lại", systemImage: "doc.on.doc.fill")
+                                            if trip.canAddExpenses(asOf: referenceDate) {
+                                                Button {
+                                                    duplicateExpense(expense)
+                                                } label: {
+                                                    Label("Chi lại", systemImage: "doc.on.doc.fill")
+                                                }
+                                                .tint(.blue)
                                             }
-                                            .tint(.blue)
                                         }
                                 }
                             } header: {
@@ -175,8 +179,17 @@ struct ExpenseHistoryView: View {
             }
         }
         .animation(.spring(response: 0.28, dampingFraction: 0.85), value: toast)
+        .onAppear {
+            referenceDate = Date()
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active {
+                referenceDate = Date()
+            }
+        }
         .onChange(of: trip.id) { _, _ in
             selectedPayerFilter = nil
+            referenceDate = Date()
         }
         .sheet(item: $editingExpense) { expense in
             ExpenseEditSheet(expense: expense, trip: trip)
@@ -368,19 +381,29 @@ struct ExpenseHistoryView: View {
     }
 
     private var emptyTripState: some View {
-        ContentUnavailableView {
-            Label("Chưa có khoản chi nào", systemImage: "tray")
+        let isUpcoming = trip.hasNotStarted(asOf: referenceDate)
+        return ContentUnavailableView {
+            Label(
+                isUpcoming ? "Chuyến đi chưa bắt đầu" : "Chưa có khoản chi nào",
+                systemImage: isUpcoming ? "calendar.badge.clock" : "tray"
+            )
         } description: {
-            Text("Ghi nhanh từng ly cà phê, cuốc xe hay bữa ăn trong chuyến đi của bạn.")
-        } actions: {
-            Button {
-                onSwitchToQuickEntry()
-            } label: {
-                Label("Chi nhanh ngay", systemImage: "bolt.fill")
-                    .font(.subheadline.weight(.semibold))
+            if isUpcoming {
+                Text("Bắt đầu từ \(trip.startDate.formatted(.dateTime.day().month().year())). Bạn chỉ có thể nhập khoản chi từ ngày này trở đi.")
+            } else {
+                Text("Ghi nhanh từng ly cà phê, cuốc xe hay bữa ăn trong chuyến đi của bạn.")
             }
-            .buttonStyle(.borderedProminent)
-            .tint(trip.accentColor)
+        } actions: {
+            if trip.canAddExpenses(asOf: referenceDate) {
+                Button {
+                    onSwitchToQuickEntry()
+                } label: {
+                    Label("Chi nhanh ngay", systemImage: "bolt.fill")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(trip.accentColor)
+            }
         }
         .frame(maxHeight: .infinity)
     }
@@ -426,6 +449,7 @@ struct ExpenseHistoryView: View {
     }
 
     private func duplicateExpense(_ expense: Expense) {
+        guard trip.canAddExpenses(asOf: Date()) else { return }
         let copy = Expense(
             amount: expense.amount,
             category: expense.category,

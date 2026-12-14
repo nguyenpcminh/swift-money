@@ -191,6 +191,13 @@ struct TripListSheet: View {
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(AppTheme.tertiaryBackground, in: Capsule())
+                        } else if trip.hasNotStarted() {
+                            Text("Sắp tới")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.orange)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.orange.opacity(0.14), in: Capsule())
                         }
                     }
 

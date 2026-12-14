@@ -91,6 +91,10 @@ struct ExpenseEditSheet: View {
         return allocatedSum > eps && abs(allocatedSum - total) <= eps
     }
 
+    private var minEditableDate: Date {
+        min(expense.date, trip.startOfTripDay)
+    }
+
     private var canSave: Bool {
         guard parsedAmount != nil else { return false }
         if trip.isGroupTrip && splitMode == .custom {
@@ -145,7 +149,7 @@ struct ExpenseEditSheet: View {
 
                 Section("Chi tiết") {
                     TextField("Ghi chú", text: $note)
-                    DatePicker("Thời gian", selection: $date, displayedComponents: [.date, .hourAndMinute])
+                    DatePicker("Thời gian", selection: $date, in: minEditableDate..., displayedComponents: [.date, .hourAndMinute])
                 }
 
                 if trip.isGroupTrip {

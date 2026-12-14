@@ -20,6 +20,7 @@ private struct TripCSVExport: Transferable {
 
 struct TripSummaryView: View {
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.scenePhase) private var scenePhase
 
     let trip: Trip
     let onOpenTrips: () -> Void
@@ -28,6 +29,7 @@ struct TripSummaryView: View {
     let onCreateNewTrip: () -> Void
 
     @AppStorage("roundVNDTransfersToThousand") private var roundVNDTransfersToThousand = false
+    @State private var referenceDate: Date = Date()
     @State private var showEndTripSheet = false
     @State private var toast: ToastMessage?
     @State private var toastDismissTask: Task<Void, Never>?
@@ -104,6 +106,8 @@ struct TripSummaryView: View {
                     VStack(spacing: 14) {
                         if trip.isArchived {
                             endedTripBannerCard
+                        } else if trip.hasNotStarted(asOf: referenceDate) {
+                            upcomingTripBannerCard
                         }
 
                         heroSummaryCard
@@ -140,6 +144,14 @@ struct TripSummaryView: View {
             }
         }
         .animation(.spring(response: 0.28, dampingFraction: 0.85), value: toast)
+        .onAppear {
+            referenceDate = Date()
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active {
+                referenceDate = Date()
+            }
+        }
         .sheet(isPresented: $showEndTripSheet) {
             EndTripSheet(trip: trip, onCreateNewTrip: onCreateNewTrip)
         }
@@ -350,24 +362,40 @@ struct TripSummaryView: View {
     }
 
     private var emptySummaryCard: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "chart.pie")
+        let isUpcoming = trip.hasNotStarted(asOf: referenceDate)
+        return VStack(spacing: 12) {
+            Image(systemName: isUpcoming ? "calendar.badge.clock" : "chart.pie")
                 .font(.system(size: 38))
-                .foregroundStyle(.secondary)
-            Text("Chưa có dữ liệu thống kê")
+                .foregroundStyle(isUpcoming ? trip.accentColor : .secondary)
+            Text(isUpcoming ? "Chuyến đi chưa bắt đầu" : "Chưa có dữ liệu thống kê")
                 .font(.headline)
-            Text("Nhập vài khoản chi để xem biểu đồ danh mục, chi theo ngày và chia tiền nhóm.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            Button {
-                onSwitchToQuickEntry()
-            } label: {
-                Label("Nhập khoản chi đầu tiên", systemImage: "bolt.fill")
-                    .font(.subheadline.weight(.semibold))
+            Text(
+                isUpcoming
+                    ? "Chuyến đi bắt đầu từ \(trip.startDate.formatted(.dateTime.day().month().year())). Bạn có thể nhập khoản chi từ ngày đó trở đi."
+                    : "Nhập vài khoản chi để xem biểu đồ danh mục, chi theo ngày và chia tiền nhóm."
+            )
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            if isUpcoming {
+                Button {
+                    onOpenTripSettings()
+                } label: {
+                    Label("Đổi ngày bắt đầu", systemImage: "calendar")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(trip.accentColor)
+            } else {
+                Button {
+                    onSwitchToQuickEntry()
+                } label: {
+                    Label("Nhập khoản chi đầu tiên", systemImage: "bolt.fill")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(trip.accentColor)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(trip.accentColor)
         }
         .frame(maxWidth: .infinity)
         .padding(24)
@@ -642,6 +670,34 @@ struct TripSummaryView: View {
         }
         .padding(16)
         .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private var upcomingTripBannerCard: some View {
+        let days = trip.daysUntilStart(asOf: referenceDate)
+        return HStack(spacing: 12) {
+            Image(systemName: "calendar.badge.clock")
+                .font(.title2)
+                .foregroundStyle(trip.accentColor)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Chuyến đi chưa bắt đầu")
+                    .font(.subheadline.weight(.bold))
+                Text("Khởi hành \(trip.startDate.formatted(.dateTime.day().month().year())) · Còn \(days) ngày")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer(minLength: 4)
+
+            Button("Đổi ngày") {
+                onOpenTripSettings()
+            }
+            .font(.caption.weight(.semibold))
+            .buttonStyle(.bordered)
+            .tint(trip.accentColor)
+        }
+        .padding(14)
+        .background(trip.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     private var endedTripBannerCard: some View {

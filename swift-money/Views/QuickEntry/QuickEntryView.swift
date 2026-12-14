@@ -4,6 +4,7 @@ import SwiftUI
 
 struct QuickEntryView: View {
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.scenePhase) private var scenePhase
 
     let trip: Trip
     let onOpenTrips: () -> Void
@@ -15,6 +16,7 @@ struct QuickEntryView: View {
     @State private var selectedCategory: ExpenseCategory = .food
     @State private var note: String = ""
     @State private var selectedDate: Date = Date()
+    @State private var referenceDate: Date = Date()
     @State private var selectedPayer: String = ""
     @State private var splitMode: SplitMode = .equal
     @State private var selectedSplitMembers: Set<String> = []
@@ -52,6 +54,14 @@ struct QuickEntryView: View {
         let paidBy: String
         let splitAmong: [String]
         let customSplits: [String: Double]
+    }
+
+    private var isUpcomingTrip: Bool {
+        trip.hasNotStarted(asOf: referenceDate)
+    }
+
+    private var canAddExpenses: Bool {
+        trip.canAddExpenses(asOf: referenceDate)
     }
 
     private var currentAmount: Double {
@@ -161,6 +171,8 @@ struct QuickEntryView: View {
                 headerSection
                 if trip.isArchived {
                     endedTripStateView
+                } else if isUpcomingTrip {
+                    upcomingTripStateView
                 } else {
                     if showSmartInput {
                         smartInputCard
@@ -242,12 +254,22 @@ struct QuickEntryView: View {
         .sensoryFeedback(.success, trigger: saveFeedbackCount)
         .sensoryFeedback(.selection, trigger: categoryFeedbackCount)
         .onChange(of: trip.id) { _, _ in
+            refreshStartDateState()
             resetGroupSplitState()
+        }
+        .onChange(of: trip.startDate) { _, _ in
+            refreshStartDateState()
         }
         .onChange(of: trip.participants) { _, _ in
             syncGroupSplitState()
         }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active {
+                refreshStartDateState()
+            }
+        }
         .onAppear {
+            refreshStartDateState()
             syncGroupSplitState()
         }
         .sheet(isPresented: $showDateSheet) {
@@ -277,7 +299,7 @@ struct QuickEntryView: View {
     private var headerSection: some View {
         VStack(spacing: 6) {
             TripPillHeader(trip: trip, onTapTrip: onOpenTrips) {
-                if !trip.isArchived {
+                if canAddExpenses {
                     Button {
                         withAnimation {
                             showSmartInput.toggle()
@@ -388,6 +410,80 @@ struct QuickEntryView: View {
                             try? modelContext.save()
                         } label: {
                             Label("Mở lại", systemImage: "arrow.uturn.backward")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 9)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.secondary)
+                    }
+                }
+                .padding(.top, 4)
+            }
+            .padding(22)
+            .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+
+            Spacer()
+        }
+    }
+
+    private var upcomingTripStateView: some View {
+        let days = trip.daysUntilStart(asOf: referenceDate)
+        let countdownText = days <= 1
+            ? "Còn 1 ngày nữa · Bạn có thể nhập chi tiêu từ ngày mai."
+            : "Còn \(days) ngày nữa · Chỉ có thể nhập chi tiêu từ ngày bắt đầu trở đi."
+
+        return VStack {
+            Spacer()
+
+            VStack(spacing: 16) {
+                Image(systemName: "calendar.badge.clock")
+                    .font(.system(size: 52))
+                    .foregroundStyle(trip.accentColor)
+
+                VStack(spacing: 6) {
+                    Text("Chuyến đi chưa bắt đầu")
+                        .font(.title3.weight(.bold))
+
+                    Text("\(trip.emoji) \(trip.name) · Bắt đầu \(trip.startDate.formatted(.dateTime.day().month().year()))")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+
+                    Text(countdownText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+
+                VStack(spacing: 10) {
+                    Button {
+                        onOpenTripSettings()
+                    } label: {
+                        Label("Đổi ngày bắt đầu", systemImage: "calendar")
+                            .font(.headline.weight(.bold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(trip.accentColor)
+
+                    HStack(spacing: 10) {
+                        Button {
+                            onOpenTrips()
+                        } label: {
+                            Label("Chuyến khác", systemImage: "list.bullet")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 9)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(trip.accentColor)
+
+                        Button {
+                            onCreateNewTrip()
+                        } label: {
+                            Label("Tạo mới", systemImage: "plus.circle")
                                 .font(.subheadline.weight(.semibold))
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 9)
@@ -773,14 +869,22 @@ struct QuickEntryView: View {
     }
 
     private var datePickerSheet: some View {
-        NavigationStack {
+        let minDate = trip.startOfTripDay
+        let calendar = Calendar.current
+        let today = Date()
+        let yesterday = calendar.date(byAdding: .day, value: -1, to: today)
+        let twoDaysAgo = calendar.date(byAdding: .day, value: -2, to: today)
+
+        return NavigationStack {
             VStack(spacing: 16) {
                 HStack(spacing: 10) {
-                    quickDateChip("Hôm nay", date: Date())
-                    if let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: Date()) {
+                    if calendar.startOfDay(for: today) >= minDate {
+                        quickDateChip("Hôm nay", date: today)
+                    }
+                    if let yesterday, calendar.startOfDay(for: yesterday) >= minDate {
                         quickDateChip("Hôm qua", date: yesterday)
                     }
-                    if let twoDaysAgo = Calendar.current.date(byAdding: .day, value: -2, to: Date()) {
+                    if let twoDaysAgo, calendar.startOfDay(for: twoDaysAgo) >= minDate {
                         quickDateChip("2 ngày trước", date: twoDaysAgo)
                     }
                 }
@@ -789,6 +893,7 @@ struct QuickEntryView: View {
                 DatePicker(
                     "Thời gian chi",
                     selection: $selectedDate,
+                    in: minDate...,
                     displayedComponents: [.date, .hourAndMinute]
                 )
                 .datePickerStyle(.graphical)
@@ -851,6 +956,10 @@ struct QuickEntryView: View {
         resetPad: Bool
     ) {
         guard amount > 0 else { return }
+        guard trip.canAddExpenses(asOf: Date()),
+              Calendar.current.startOfDay(for: date) >= trip.startOfTripDay else {
+            return
+        }
 
         let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
         let payer = effectivePayer
@@ -918,6 +1027,17 @@ struct QuickEntryView: View {
             resetSplitSelectionOnly()
         } else if !finalCustomSplits.isEmpty {
             resetSplitSelectionOnly()
+        }
+    }
+
+    private func refreshStartDateState() {
+        let now = Date()
+        referenceDate = now
+        if trip.hasNotStarted(asOf: now) {
+            showSmartInput = false
+            dismissKeyboardIfNeeded()
+        } else if Calendar.current.startOfDay(for: selectedDate) < trip.startOfTripDay {
+            selectedDate = max(now, trip.startOfTripDay)
         }
     }
 

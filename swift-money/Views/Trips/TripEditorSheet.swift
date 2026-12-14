@@ -118,11 +118,17 @@ struct TripEditorSheet: View {
                     }
                 }
 
-                Section("Thời gian") {
+                Section {
                     DatePicker("Bắt đầu", selection: $startDate, displayedComponents: .date)
                     Toggle("Có ngày kết thúc", isOn: $hasEndDate)
                     if hasEndDate {
                         DatePicker("Kết thúc", selection: $endDate, in: startDate..., displayedComponents: .date)
+                    }
+                } header: {
+                    Text("Thời gian")
+                } footer: {
+                    if Calendar.current.startOfDay(for: startDate) > Calendar.current.startOfDay(for: Date()) {
+                        Text("Ngày bắt đầu ở tương lai — chỉ có thể nhập chi tiêu từ ngày \(startDate.formatted(.dateTime.day().month().year())) trở đi.")
                     }
                 }
 
