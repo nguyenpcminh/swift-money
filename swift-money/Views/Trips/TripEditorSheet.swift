@@ -137,6 +137,7 @@ struct TripEditorSheet: View {
                         Button("Thêm") {
                             addParticipant()
                         }
+                        .buttonStyle(.borderless)
                         .fontWeight(.semibold)
                         .disabled(newParticipantName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
@@ -153,13 +154,18 @@ struct TripEditorSheet: View {
                                 Image(systemName: "minus.circle.fill")
                                     .foregroundStyle(.red)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.borderless)
                         }
                     }
                 } header: {
                     Text("Chia tiền nhóm (Tuỳ chọn)")
                 } footer: {
-                    Text("Để trống nếu đi một mình. Khi thêm người đi cùng đầu tiên, \"Tôi\" sẽ được thêm tự động để chia tiền.")
+                    if participants.count == 1 {
+                        Text("Cần ít nhất 2 thành viên để bật chia tiền nhóm.")
+                            .foregroundStyle(.orange)
+                    } else {
+                        Text("Để trống nếu đi một mình. Có thể nhập nhiều tên cách nhau bằng dấu phẩy. Khi thêm người đầu tiên, \"Tôi\" sẽ được thêm tự động.")
+                    }
                 }
             }
             .navigationTitle(isEditing ? "Sửa chuyến đi" : "Chuyến đi mới")
@@ -204,14 +210,19 @@ struct TripEditorSheet: View {
     }
 
     private func addParticipant() {
-        let trimmed = newParticipantName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        let names = newParticipantName
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !names.isEmpty else { return }
 
-        if participants.isEmpty && trimmed.lowercased() != "tôi" {
+        if participants.isEmpty && !names.contains(where: { $0.caseInsensitiveCompare("Tôi") == .orderedSame }) {
             participants.append("Tôi")
         }
-        if !participants.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
-            participants.append(trimmed)
+        for name in names {
+            if !participants.contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
+                participants.append(name)
+            }
         }
         newParticipantName = ""
     }
@@ -224,6 +235,10 @@ struct TripEditorSheet: View {
     }
 
     private func saveTrip() {
+        if !newParticipantName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            addParticipant()
+        }
+
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty else { return }
 
@@ -250,6 +265,11 @@ struct TripEditorSheet: View {
             trip.startDate = startDate
             trip.endDate = hasEndDate ? endDate : nil
             trip.participants = participants
+            if participants.count > 1, let defaultPayer = participants.first {
+                for expense in trip.expenses where expense.paidBy.isEmpty {
+                    expense.paidBy = defaultPayer
+                }
+            }
             try? modelContext.save()
             onSaved?(trip)
         } else {

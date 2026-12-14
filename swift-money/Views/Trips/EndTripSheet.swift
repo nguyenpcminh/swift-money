@@ -9,6 +9,7 @@ struct EndTripSheet: View {
     let trip: Trip
     let onCreateNewTrip: () -> Void
 
+    @AppStorage("roundVNDTransfersToThousand") private var roundVNDTransfersToThousand = false
     @State private var copiedSummary = false
     @State private var endFeedbackCount = 0
 
@@ -118,21 +119,53 @@ struct EndTripSheet: View {
                 Label("Chốt chia tiền nhóm", systemImage: "person.2.fill")
                     .font(.subheadline.weight(.bold))
                 Spacer()
-                Text("\(trip.participants.count) người")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                if trip.currency == .vnd && !result.transfers.isEmpty {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            roundVNDTransfersToThousand.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: roundVNDTransfersToThousand ? "checkmark.circle.fill" : "circle")
+                                .font(.caption2)
+                            Text("Làm tròn 1k")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .foregroundStyle(roundVNDTransfersToThousand ? .white : .secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            roundVNDTransfersToThousand ? trip.accentColor : AppTheme.tertiaryBackground,
+                            in: Capsule()
+                        )
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Text("\(trip.participants.count) người")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
             }
 
             if result.transfers.isEmpty {
-                Label(
-                    trip.expenses.isEmpty ? "Chưa có khoản chi nào để chia." : "Cả nhóm đã cân bằng!",
-                    systemImage: "checkmark.seal.fill"
-                )
-                .font(.subheadline)
-                .foregroundStyle(trip.expenses.isEmpty ? Color.secondary : Color.green)
+                let emptyMessage: String = if trip.expenses.isEmpty {
+                    "Chưa có khoản chi nào để chia."
+                } else if !trip.settlements.isEmpty {
+                    "Cả nhóm đã thanh toán xong!"
+                } else {
+                    "Cả nhóm đã cân bằng!"
+                }
+                Label(emptyMessage, systemImage: "checkmark.seal.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(trip.expenses.isEmpty ? Color.secondary : Color.green)
             } else {
                 VStack(spacing: 8) {
                     ForEach(result.transfers) { transfer in
+                        let shownAmount = SettlementCalculator.displayTransferAmount(
+                            transfer.amount,
+                            currency: trip.currency,
+                            roundVNDToThousand: roundVNDTransfersToThousand
+                        )
                         HStack(spacing: 8) {
                             Text(transfer.from)
                                 .font(.subheadline.weight(.semibold))
@@ -142,7 +175,7 @@ struct EndTripSheet: View {
                             Text(transfer.to)
                                 .font(.subheadline.weight(.semibold))
                             Spacer()
-                            Text(trip.currency.format(transfer.amount))
+                            Text(trip.currency.format(shownAmount))
                                 .font(.subheadline.weight(.bold).monospacedDigit())
                                 .foregroundStyle(trip.accentColor)
                         }
@@ -154,7 +187,7 @@ struct EndTripSheet: View {
             }
 
             Button {
-                AppTheme.copyToClipboard(SettlementCalculator.summaryText(for: trip))
+                AppTheme.copyToClipboard(SettlementCalculator.summaryText(for: trip, roundVNDToThousand: roundVNDTransfersToThousand))
                 withAnimation {
                     copiedSummary = true
                 }

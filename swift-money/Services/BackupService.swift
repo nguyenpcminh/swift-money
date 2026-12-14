@@ -30,6 +30,7 @@ nonisolated struct TripBackupDTO: Codable, Sendable {
     var startDate: Date
     var endDate: Date?
     var participants: [String]
+    var settlements: [RecordedSettlement]?
     var isArchived: Bool
     var createdAt: Date
     var expenses: [ExpenseBackupDTO]
@@ -43,6 +44,7 @@ nonisolated struct ExpenseBackupDTO: Codable, Sendable {
     var date: Date
     var paidBy: String
     var splitAmong: [String]
+    var customSplits: [String: Double]?
     var createdAt: Date
 }
 
@@ -104,6 +106,7 @@ enum BackupService {
                     date: expense.date,
                     paidBy: expense.paidBy,
                     splitAmong: expense.splitAmong,
+                    customSplits: expense.customSplits.isEmpty ? nil : expense.customSplits,
                     createdAt: expense.createdAt
                 )
             }
@@ -118,6 +121,7 @@ enum BackupService {
                 startDate: trip.startDate,
                 endDate: trip.endDate,
                 participants: trip.participants,
+                settlements: trip.settlements.isEmpty ? nil : trip.settlements,
                 isArchived: trip.isArchived,
                 createdAt: trip.createdAt,
                 expenses: expenseDTOs
@@ -238,6 +242,7 @@ enum BackupService {
             startDate: dto.startDate,
             endDate: dto.endDate,
             participants: dto.participants,
+            settlements: dto.settlements ?? [],
             isArchived: dto.isArchived,
             createdAt: dto.createdAt
         )
@@ -253,6 +258,7 @@ enum BackupService {
             date: dto.date,
             paidBy: dto.paidBy,
             splitAmong: dto.splitAmong,
+            customSplits: dto.customSplits ?? [:],
             createdAt: dto.createdAt,
             trip: trip
         )

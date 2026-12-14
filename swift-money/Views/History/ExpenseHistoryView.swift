@@ -11,6 +11,7 @@ struct ExpenseHistoryView: View {
 
     @State private var searchText = ""
     @State private var selectedCategoryFilter: ExpenseCategory?
+    @State private var selectedPayerFilter: String?
     @State private var editingExpense: Expense?
     @State private var toast: ToastMessage?
     @State private var toastDismissTask: Task<Void, Never>?
@@ -44,6 +45,11 @@ struct ExpenseHistoryView: View {
             if let filter = selectedCategoryFilter, expense.category != filter {
                 return false
             }
+            if trip.isGroupTrip, let payerFilter = selectedPayerFilter {
+                if expense.effectivePayer(in: trip) != payerFilter {
+                    return false
+                }
+            }
             if !query.isEmpty {
                 let noteNorm = expense.note
                     .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
@@ -51,7 +57,7 @@ struct ExpenseHistoryView: View {
                 let catNorm = expense.category.title
                     .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
                     .lowercased()
-                let payerNorm = expense.paidBy
+                let payerNorm = (trip.isGroupTrip ? expense.effectivePayer(in: trip) : expense.paidBy)
                     .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
                     .lowercased()
 
@@ -96,8 +102,13 @@ struct ExpenseHistoryView: View {
                 .padding(.horizontal, 14)
                 .padding(.top, 6)
 
-                searchBar
-                    .padding(.horizontal, 14)
+                HStack(spacing: 8) {
+                    searchBar
+                    if trip.isGroupTrip {
+                        payerFilterMenu
+                    }
+                }
+                .padding(.horizontal, 14)
 
                 if !activeCategories.isEmpty {
                     categoryFilterBar
@@ -164,6 +175,9 @@ struct ExpenseHistoryView: View {
             }
         }
         .animation(.spring(response: 0.28, dampingFraction: 0.85), value: toast)
+        .onChange(of: trip.id) { _, _ in
+            selectedPayerFilter = nil
+        }
         .sheet(item: $editingExpense) { expense in
             ExpenseEditSheet(expense: expense, trip: trip)
         }
@@ -192,6 +206,49 @@ struct ExpenseHistoryView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
         .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var payerFilterMenu: some View {
+        Menu {
+            Button {
+                selectedPayerFilter = nil
+            } label: {
+                if selectedPayerFilter == nil {
+                    Label("Tất cả", systemImage: "checkmark")
+                } else {
+                    Text("Tất cả")
+                }
+            }
+
+            Divider()
+
+            ForEach(trip.participants, id: \.self) { person in
+                Button {
+                    selectedPayerFilter = person
+                } label: {
+                    if selectedPayerFilter == person {
+                        Label(person, systemImage: "checkmark")
+                    } else {
+                        Text(person)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "person.fill")
+                    .font(.caption2.weight(.semibold))
+                Text(selectedPayerFilter ?? "Tất cả")
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(selectedPayerFilter != nil ? .white : trip.accentColor)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .background(
+                selectedPayerFilter != nil ? trip.accentColor : AppTheme.cardBackground,
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
+        }
     }
 
     private var categoryFilterBar: some View {
@@ -271,13 +328,24 @@ struct ExpenseHistoryView: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    if trip.isGroupTrip && !expense.paidBy.isEmpty {
-                        Text(expense.paidBy)
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(trip.accentColor)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(trip.accentColor.opacity(0.12), in: Capsule())
+                    if trip.isGroupTrip {
+                        let payer = expense.effectivePayer(in: trip)
+                        if !payer.isEmpty {
+                            Text(payer)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(trip.accentColor)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(trip.accentColor.opacity(0.12), in: Capsule())
+                        }
+                        if let splitLabel = expense.splitSummaryLabel(in: trip) {
+                            Text(splitLabel)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(AppTheme.tertiaryBackground, in: Capsule())
+                        }
                     }
                 }
             }
@@ -326,6 +394,7 @@ struct ExpenseHistoryView: View {
             Button("Xoá bộ lọc") {
                 searchText = ""
                 selectedCategoryFilter = nil
+                selectedPayerFilter = nil
             }
             .buttonStyle(.bordered)
         }
@@ -364,6 +433,7 @@ struct ExpenseHistoryView: View {
             date: Date(),
             paidBy: expense.paidBy,
             splitAmong: expense.splitAmong,
+            customSplits: expense.customSplits,
             trip: trip
         )
         modelContext.insert(copy)

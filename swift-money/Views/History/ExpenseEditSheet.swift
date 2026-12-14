@@ -9,22 +9,94 @@ struct ExpenseEditSheet: View {
     let expense: Expense
     let trip: Trip
 
-    @State private var amountText: String = ""
-    @State private var category: ExpenseCategory = .food
-    @State private var note: String = ""
-    @State private var date: Date = Date()
-    @State private var paidBy: String = ""
-    @State private var splitAll: Bool = true
-    @State private var selectedSplitMembers: Set<String> = []
+    @State private var amountText: String
+    @State private var category: ExpenseCategory
+    @State private var note: String
+    @State private var date: Date
+    @State private var paidBy: String
+    @State private var splitMode: SplitMode
+    @State private var splitAll: Bool
+    @State private var selectedSplitMembers: Set<String>
+    @State private var customAmountTexts: [String: String]
+
+    init(expense: Expense, trip: Trip) {
+        self.expense = expense
+        self.trip = trip
+
+        let formattedAmount = SplitConfigSheet.formatInputNumber(
+            expense.amount,
+            allowsDecimals: trip.currency.allowsDecimals
+        )
+        let validPayer = trip.participants.contains(expense.paidBy)
+            ? expense.paidBy
+            : (trip.participants.first ?? "")
+
+        let validCustom = expense.validCustomSplits(in: trip)
+        let validSplit = expense.validSplitAmong(in: trip)
+
+        let initialMode: SplitMode = validCustom.isEmpty ? .equal : .custom
+        let initialSplitAll = validSplit.isEmpty || validSplit.count == trip.participants.count
+        let initialSelected = initialSplitAll ? Set(trip.participants) : Set(validSplit)
+
+        var texts: [String: String] = [:]
+        for person in trip.participants {
+            if let amt = validCustom[person], amt > 0 {
+                texts[person] = SplitConfigSheet.formatInputNumber(
+                    amt,
+                    allowsDecimals: trip.currency.allowsDecimals
+                )
+            } else {
+                texts[person] = ""
+            }
+        }
+
+        _amountText = State(initialValue: formattedAmount)
+        _category = State(initialValue: expense.category)
+        _note = State(initialValue: expense.note)
+        _date = State(initialValue: expense.date)
+        _paidBy = State(initialValue: validPayer)
+        _splitMode = State(initialValue: initialMode)
+        _splitAll = State(initialValue: initialSplitAll)
+        _selectedSplitMembers = State(initialValue: initialSelected)
+        _customAmountTexts = State(initialValue: texts)
+    }
+
+    private var eps: Double {
+        SettlementCalculator.epsilon(for: trip.currency)
+    }
 
     private var parsedAmount: Double? {
-        let cleaned = amountText
-            .replacingOccurrences(of: " ", with: "")
-            .replacingOccurrences(of: ",", with: trip.currency.allowsDecimals ? "." : "")
-        if let value = Double(cleaned), value > 0 {
-            return trip.currency.allowsDecimals ? value : value.rounded()
+        SplitConfigSheet.parseAmountText(amountText, allowsDecimals: trip.currency.allowsDecimals)
+    }
+
+    private var parsedCustomSplits: [String: Double] {
+        var result: [String: Double] = [:]
+        for person in trip.participants {
+            if let val = SplitConfigSheet.parseAmountText(
+                customAmountTexts[person] ?? "",
+                allowsDecimals: trip.currency.allowsDecimals
+            ), val > 0 {
+                result[person] = val
+            }
         }
-        return nil
+        return result
+    }
+
+    private var allocatedSum: Double {
+        parsedCustomSplits.values.reduce(0, +)
+    }
+
+    private var isCustomSplitValid: Bool {
+        guard let total = parsedAmount else { return false }
+        return allocatedSum > eps && abs(allocatedSum - total) <= eps
+    }
+
+    private var canSave: Bool {
+        guard parsedAmount != nil else { return false }
+        if trip.isGroupTrip && splitMode == .custom {
+            return isCustomSplitValid
+        }
+        return true
     }
 
     var body: some View {
@@ -77,32 +149,7 @@ struct ExpenseEditSheet: View {
                 }
 
                 if trip.isGroupTrip {
-                    Section("Chia tiền nhóm") {
-                        Picker("Người trả", selection: $paidBy) {
-                            ForEach(trip.participants, id: \.self) { person in
-                                Text(person).tag(person)
-                            }
-                        }
-
-                        Toggle("Chia đều tất cả (\(trip.participants.count) người)", isOn: $splitAll)
-
-                        if !splitAll {
-                            ForEach(trip.participants, id: \.self) { person in
-                                Button {
-                                    toggleMember(person)
-                                } label: {
-                                    HStack {
-                                        Text(person)
-                                            .foregroundStyle(.primary)
-                                        Spacer()
-                                        Image(systemName: selectedSplitMembers.contains(person) ? "checkmark.circle.fill" : "circle")
-                                            .foregroundStyle(selectedSplitMembers.contains(person) ? trip.accentColor : .secondary)
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
+                    groupSplitSection
                 }
 
                 Section {
@@ -132,41 +179,158 @@ struct ExpenseEditSheet: View {
                         saveChanges()
                     }
                     .fontWeight(.bold)
-                    .disabled(parsedAmount == nil)
+                    .disabled(!canSave)
                 }
-            }
-            .onAppear {
-                loadInitialState()
             }
         }
     }
 
-    private func loadInitialState() {
-        if trip.currency.allowsDecimals {
-            let rounded = (expense.amount * 100).rounded() / 100
-            if abs(rounded.truncatingRemainder(dividingBy: 1)) < 0.001 {
-                amountText = String(format: "%.0f", rounded)
-            } else {
-                amountText = String(format: "%.2f", rounded)
+    private var groupSplitSection: some View {
+        Section("Chia tiền nhóm") {
+            Picker("Người trả", selection: $paidBy) {
+                ForEach(trip.participants, id: \.self) { person in
+                    Text(person).tag(person)
+                }
             }
-        } else {
-            amountText = String(format: "%.0f", expense.amount.rounded())
-        }
 
-        category = expense.category
-        note = expense.note
-        date = expense.date
-        paidBy = trip.participants.contains(expense.paidBy)
-            ? expense.paidBy
-            : (trip.participants.first ?? "")
+            Picker("Cách chia", selection: $splitMode) {
+                ForEach(SplitMode.allCases) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
 
-        if expense.splitAmong.isEmpty {
-            splitAll = true
-            selectedSplitMembers = Set(trip.participants)
-        } else {
-            splitAll = false
-            selectedSplitMembers = Set(expense.splitAmong)
+            if splitMode == .equal {
+                Toggle("Chia đều tất cả (\(trip.participants.count) người)", isOn: $splitAll)
+
+                if !splitAll {
+                    let activeCount = max(1, trip.participants.filter { selectedSplitMembers.contains($0) }.count)
+                    let perPerson = (parsedAmount ?? 0) / Double(activeCount)
+
+                    ForEach(trip.participants, id: \.self) { person in
+                        let isSelected = selectedSplitMembers.contains(person)
+                        Button {
+                            toggleMember(person)
+                        } label: {
+                            HStack {
+                                Text(person)
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                if isSelected, parsedAmount != nil {
+                                    Text(trip.currency.format(perPerson))
+                                        .font(.caption.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(isSelected ? trip.accentColor : .secondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            } else {
+                let total = parsedAmount ?? 0
+                let remaining = total - allocatedSum
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Đã phân bổ")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(trip.currency.format(allocatedSum))
+                            .fontWeight(.semibold)
+                            .monospacedDigit()
+                            .foregroundStyle(total > 0 && abs(remaining) <= eps ? Color.green : Color.primary)
+                    }
+                    .font(.subheadline)
+
+                    if total > 0 && abs(remaining) > eps {
+                        HStack {
+                            Text(remaining > 0 ? "Còn thiếu" : "Vượt quá")
+                                .foregroundStyle(remaining > 0 ? Color.orange : Color.red)
+                            Spacer()
+                            Text(trip.currency.format(abs(remaining)))
+                                .fontWeight(.bold)
+                                .monospacedDigit()
+                                .foregroundStyle(remaining > 0 ? Color.orange : Color.red)
+                        }
+                        .font(.subheadline)
+                    }
+                }
+                .padding(.vertical, 2)
+
+                HStack(spacing: 12) {
+                    if total > 0 {
+                        Button {
+                            fillEqualCustomAmounts(total: total)
+                        } label: {
+                            Label("Chia đều", systemImage: "equal.circle")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .buttonStyle(.borderless)
+                    }
+
+                    Spacer()
+
+                    Button(role: .destructive) {
+                        for person in trip.participants {
+                            customAmountTexts[person] = ""
+                        }
+                    } label: {
+                        Text("Xoá hết")
+                            .font(.subheadline.weight(.medium))
+                    }
+                    .buttonStyle(.borderless)
+                }
+
+                ForEach(trip.participants, id: \.self) { person in
+                    HStack(spacing: 8) {
+                        Text(person)
+                            .frame(minWidth: 70, alignment: .leading)
+
+                        Spacer()
+
+                        if total > 0 && remaining > eps {
+                            Button {
+                                let current = parsedCustomSplits[person] ?? 0
+                                let next = current + remaining
+                                customAmountTexts[person] = SplitConfigSheet.formatInputNumber(
+                                    next,
+                                    allowsDecimals: trip.currency.allowsDecimals
+                                )
+                            } label: {
+                                Text("+\(trip.currency.formatCompact(remaining))")
+                                    .font(.caption2.weight(.bold).monospacedDigit())
+                                    .foregroundStyle(trip.accentColor)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 4)
+                                    .background(trip.accentColor.opacity(0.12), in: Capsule())
+                            }
+                            .buttonStyle(.borderless)
+                        }
+
+                        TextField("0", text: bindingForPerson(person))
+                            .decimalKeyboardIfAvailable()
+                            .multilineTextAlignment(.trailing)
+                            .font(.body.weight(.semibold).monospacedDigit())
+                            .frame(maxWidth: 120)
+
+                        Text(trip.currency.symbol)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
         }
+    }
+
+    private func bindingForPerson(_ person: String) -> Binding<String> {
+        Binding(
+            get: { customAmountTexts[person] ?? "" },
+            set: { customAmountTexts[person] = $0 }
+        )
     }
 
     private func toggleMember(_ member: String) {
@@ -179,6 +343,14 @@ struct ExpenseEditSheet: View {
         }
     }
 
+    private func fillEqualCustomAmounts(total: Double) {
+        customAmountTexts = SplitConfigSheet.equalCustomAmountTexts(
+            total: total,
+            participants: trip.participants,
+            allowsDecimals: trip.currency.allowsDecimals
+        )
+    }
+
     private func saveChanges() {
         guard let newAmount = parsedAmount else { return }
         expense.amount = newAmount
@@ -187,11 +359,22 @@ struct ExpenseEditSheet: View {
         expense.date = date
 
         if trip.isGroupTrip {
-            expense.paidBy = paidBy
-            if splitAll || selectedSplitMembers.count == trip.participants.count {
+            expense.paidBy = trip.participants.contains(paidBy)
+                ? paidBy
+                : (trip.participants.first ?? "")
+
+            switch splitMode {
+            case .custom:
+                expense.customSplits = parsedCustomSplits
                 expense.splitAmong = []
-            } else {
-                expense.splitAmong = trip.participants.filter { selectedSplitMembers.contains($0) }
+            case .equal:
+                expense.customSplits = [:]
+                let validMembers = trip.participants.filter { selectedSplitMembers.contains($0) }
+                if splitAll || validMembers.isEmpty || validMembers.count == trip.participants.count {
+                    expense.splitAmong = []
+                } else {
+                    expense.splitAmong = validMembers
+                }
             }
         }
 

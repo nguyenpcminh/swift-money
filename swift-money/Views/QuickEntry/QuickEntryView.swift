@@ -16,6 +16,10 @@ struct QuickEntryView: View {
     @State private var note: String = ""
     @State private var selectedDate: Date = Date()
     @State private var selectedPayer: String = ""
+    @State private var splitMode: SplitMode = .equal
+    @State private var selectedSplitMembers: Set<String> = []
+    @State private var customSplitAmounts: [String: Double] = [:]
+    @State private var showSplitSheet = false
 
     @State private var showSmartInput = false
     @State private var smartInputText = ""
@@ -46,6 +50,8 @@ struct QuickEntryView: View {
         let note: String
         let date: Date
         let paidBy: String
+        let splitAmong: [String]
+        let customSplits: [String: Double]
     }
 
     private var currentAmount: Double {
@@ -57,6 +63,42 @@ struct QuickEntryView: View {
             return selectedPayer
         }
         return trip.participants.first ?? ""
+    }
+
+    private var validSelectedSplitMembers: [String] {
+        let valid = trip.participants.filter { selectedSplitMembers.contains($0) }
+        return valid.isEmpty ? trip.participants : valid
+    }
+
+    private var validCustomSplitAmounts: [String: Double] {
+        let memberSet = Set(trip.participants)
+        var result: [String: Double] = [:]
+        for (person, amount) in customSplitAmounts where memberSet.contains(person) && amount > 0 {
+            result[person] = amount
+        }
+        return result
+    }
+
+    private var isCustomSplitActive: Bool {
+        splitMode == .custom && !validCustomSplitAmounts.isEmpty
+    }
+
+    private var isSubsetEqualSplitActive: Bool {
+        splitMode == .equal && validSelectedSplitMembers.count < trip.participants.count
+    }
+
+    private var splitButtonLabel: String {
+        if isCustomSplitActive {
+            return "Chia riêng (\(validCustomSplitAmounts.count))"
+        }
+        let selected = validSelectedSplitMembers
+        if selected.count < trip.participants.count {
+            if selected.count == 1 {
+                return "Riêng \(selected[0])"
+            }
+            return "Chia \(selected.count)/\(trip.participants.count)"
+        }
+        return "Chia đều (\(trip.participants.count))"
     }
 
     private var parsedSmartExpense: ParsedQuickExpense? {
@@ -134,6 +176,9 @@ struct QuickEntryView: View {
 
                     quickActionStrip
                     metadataRow
+                    if trip.isGroupTrip {
+                        groupSplitRow
+                    }
                     categoryGrid
 
                     CustomKeypadView(
@@ -197,16 +242,30 @@ struct QuickEntryView: View {
         .sensoryFeedback(.success, trigger: saveFeedbackCount)
         .sensoryFeedback(.selection, trigger: categoryFeedbackCount)
         .onChange(of: trip.id) { _, _ in
-            selectedPayer = trip.participants.first ?? ""
+            resetGroupSplitState()
+        }
+        .onChange(of: trip.participants) { _, _ in
+            syncGroupSplitState()
         }
         .onAppear {
-            if selectedPayer.isEmpty {
-                selectedPayer = trip.participants.first ?? ""
-            }
+            syncGroupSplitState()
         }
         .sheet(isPresented: $showDateSheet) {
             datePickerSheet
                 .presentationDetents([.medium])
+        }
+        .sheet(isPresented: $showSplitSheet) {
+            SplitConfigSheet(
+                trip: trip,
+                totalAmount: currentAmount,
+                splitMode: $splitMode,
+                selectedSplitMembers: $selectedSplitMembers,
+                customSplitAmounts: $customSplitAmounts,
+                onCustomTotalComputed: { total in
+                    engine.setValue(total)
+                }
+            )
+            .presentationDetents([.medium, .large])
         }
         .sheet(item: $editingRecentExpense) { expense in
             ExpenseEditSheet(expense: expense, trip: trip)
@@ -600,34 +659,66 @@ struct QuickEntryView: View {
                 .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
             .buttonStyle(.plain)
+        }
+    }
 
-            if trip.isGroupTrip {
-                Menu {
-                    ForEach(trip.participants, id: \.self) { person in
-                        Button {
-                            selectedPayer = person
-                        } label: {
-                            if person == effectivePayer {
-                                Label(person, systemImage: "checkmark")
-                            } else {
-                                Text(person)
-                            }
+    private var groupSplitRow: some View {
+        HStack(spacing: 8) {
+            Menu {
+                ForEach(trip.participants, id: \.self) { person in
+                    Button {
+                        selectedPayer = person
+                    } label: {
+                        if person == effectivePayer {
+                            Label(person, systemImage: "checkmark")
+                        } else {
+                            Text(person)
                         }
                     }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "person.fill")
-                            .font(.caption2)
-                        Text(effectivePayer)
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(trip.accentColor)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .background(trip.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "person.fill")
+                        .font(.caption2)
+                    Text("Trả: \(effectivePayer)")
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(trip.accentColor.opacity(0.75))
+                }
+                .foregroundStyle(trip.accentColor)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(trip.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
+
+            Button {
+                dismissKeyboardIfNeeded()
+                showSplitSheet = true
+            } label: {
+                let isCustomized = isCustomSplitActive || isSubsetEqualSplitActive
+                HStack(spacing: 5) {
+                    Image(systemName: "person.2.fill")
+                        .font(.caption2)
+                    Text(splitButtonLabel)
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 10, weight: .semibold))
+                        .opacity(0.75)
+                }
+                .foregroundStyle(isCustomized ? trip.accentColor : Color.primary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    isCustomized ? trip.accentColor.opacity(0.12) : AppTheme.cardBackground,
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                )
+            }
+            .buttonStyle(.plain)
         }
     }
 
@@ -764,12 +855,33 @@ struct QuickEntryView: View {
         let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
         let payer = effectivePayer
 
+        var finalSplitAmong: [String] = []
+        var finalCustomSplits: [String: Double] = [:]
+
+        if trip.isGroupTrip {
+            let eps = SettlementCalculator.epsilon(for: trip.currency)
+            if splitMode == .custom {
+                let validCustom = validCustomSplitAmounts
+                let customSum = validCustom.values.reduce(0, +)
+                if !validCustom.isEmpty && abs(customSum - amount) <= eps {
+                    finalCustomSplits = validCustom
+                }
+            } else {
+                let selected = validSelectedSplitMembers
+                if !selected.isEmpty && selected.count < trip.participants.count {
+                    finalSplitAmong = selected
+                }
+            }
+        }
+
         let expense = Expense(
             amount: amount,
             category: category,
             note: trimmedNote,
             date: date,
             paidBy: payer,
+            splitAmong: finalSplitAmong,
+            customSplits: finalCustomSplits,
             trip: trip
         )
         modelContext.insert(expense)
@@ -783,7 +895,9 @@ struct QuickEntryView: View {
             category: category,
             note: trimmedNote,
             date: date,
-            paidBy: payer
+            paidBy: payer,
+            splitAmong: finalSplitAmong,
+            customSplits: finalCustomSplits
         )
 
         let compactAmount = trip.currency.format(amount)
@@ -801,6 +915,35 @@ struct QuickEntryView: View {
         if resetPad {
             engine.clear()
             self.note = ""
+            resetSplitSelectionOnly()
+        } else if !finalCustomSplits.isEmpty {
+            resetSplitSelectionOnly()
+        }
+    }
+
+    private func resetGroupSplitState() {
+        selectedPayer = trip.participants.first ?? ""
+        resetSplitSelectionOnly()
+    }
+
+    private func resetSplitSelectionOnly() {
+        splitMode = .equal
+        selectedSplitMembers = Set(trip.participants)
+        customSplitAmounts = [:]
+    }
+
+    private func syncGroupSplitState() {
+        if !trip.participants.contains(selectedPayer) {
+            selectedPayer = trip.participants.first ?? ""
+        }
+        let memberSet = Set(trip.participants)
+        let filteredSelected = selectedSplitMembers.intersection(memberSet)
+        selectedSplitMembers = filteredSelected.isEmpty ? memberSet : filteredSelected
+
+        let filteredCustom = customSplitAmounts.filter { memberSet.contains($0.key) && $0.value > 0 }
+        customSplitAmounts = filteredCustom
+        if splitMode == .custom && filteredCustom.isEmpty {
+            splitMode = .equal
         }
     }
 
@@ -833,6 +976,17 @@ struct QuickEntryView: View {
         selectedDate = snapshot.date
         if !snapshot.paidBy.isEmpty {
             selectedPayer = snapshot.paidBy
+        }
+        if !snapshot.customSplits.isEmpty {
+            splitMode = .custom
+            customSplitAmounts = snapshot.customSplits
+            selectedSplitMembers = Set(snapshot.customSplits.keys)
+        } else if !snapshot.splitAmong.isEmpty {
+            splitMode = .equal
+            customSplitAmounts = [:]
+            selectedSplitMembers = Set(snapshot.splitAmong)
+        } else {
+            resetSplitSelectionOnly()
         }
 
         undoSnapshot = nil

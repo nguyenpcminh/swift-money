@@ -2,6 +2,14 @@ import Foundation
 import SwiftData
 import SwiftUI
 
+nonisolated struct RecordedSettlement: Identifiable, Codable, Hashable, Sendable {
+    var id: UUID = UUID()
+    var from: String
+    var to: String
+    var amount: Double
+    var date: Date = Date()
+}
+
 @Model
 final class Trip {
     var id: UUID
@@ -14,6 +22,7 @@ final class Trip {
     var startDate: Date
     var endDate: Date?
     var participants: [String]
+    var settlements: [RecordedSettlement] = []
     var isArchived: Bool
     var createdAt: Date
 
@@ -31,6 +40,7 @@ final class Trip {
         startDate: Date = Date(),
         endDate: Date? = nil,
         participants: [String] = [],
+        settlements: [RecordedSettlement] = [],
         isArchived: Bool = false,
         createdAt: Date = Date()
     ) {
@@ -44,6 +54,7 @@ final class Trip {
         self.startDate = startDate
         self.endDate = endDate
         self.participants = participants
+        self.settlements = settlements
         self.isArchived = isArchived
         self.createdAt = createdAt
     }

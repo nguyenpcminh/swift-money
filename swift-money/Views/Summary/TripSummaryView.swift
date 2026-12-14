@@ -27,6 +27,7 @@ struct TripSummaryView: View {
     let onSwitchToQuickEntry: () -> Void
     let onCreateNewTrip: () -> Void
 
+    @AppStorage("roundVNDTransfersToThousand") private var roundVNDTransfersToThousand = false
     @State private var showEndTripSheet = false
     @State private var toast: ToastMessage?
     @State private var toastDismissTask: Task<Void, Never>?
@@ -154,7 +155,7 @@ struct TripSummaryView: View {
                 Label("Sao chép tóm tắt Zalo", systemImage: "doc.on.doc")
             }
 
-            ShareLink(item: SettlementCalculator.summaryText(for: trip)) {
+            ShareLink(item: SettlementCalculator.summaryText(for: trip, roundVNDToThousand: roundVNDTransfersToThousand)) {
                 Label("Chia sẻ tóm tắt", systemImage: "square.and.arrow.up")
             }
 
@@ -282,26 +283,53 @@ struct TripSummaryView: View {
                     }
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
+
+                    if !trip.isGroupTrip {
+                        addParticipantsPillButton
+                    }
                 }
             } else {
-                Button {
-                    onOpenTripSettings()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "plus.circle.fill")
-                        Text("Đặt ngân sách dự kiến")
+                HStack(spacing: 8) {
+                    Button {
+                        onOpenTripSettings()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "plus.circle.fill")
+                            Text("Đặt ngân sách dự kiến")
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(trip.accentColor)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(trip.accentColor.opacity(0.12), in: Capsule())
                     }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(trip.accentColor)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(trip.accentColor.opacity(0.12), in: Capsule())
+                    .buttonStyle(.plain)
+
+                    if !trip.isGroupTrip {
+                        addParticipantsPillButton
+                    }
                 }
-                .buttonStyle(.plain)
             }
         }
         .padding(16)
         .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private var addParticipantsPillButton: some View {
+        Button {
+            onOpenTripSettings()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "person.2.fill")
+                Text("Thêm thành viên chia tiền")
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(AppTheme.tertiaryBackground, in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     private func statPill(title: String, value: String, valueColor: Color = .primary) -> some View {
@@ -441,6 +469,7 @@ struct TripSummaryView: View {
 
     private var groupSettlementCard: some View {
         let result = SettlementCalculator.calculate(for: trip)
+        let eps = SettlementCalculator.epsilon(for: trip.currency)
 
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -461,14 +490,25 @@ struct TripSummaryView: View {
                             Text("Đã trả \(trip.currency.formatCompact(balance.paid)) · Phần \(trip.currency.formatCompact(balance.share))")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                            if abs(balance.settledDelta) > eps {
+                                let deltaText = balance.settledDelta > 0
+                                    ? "Đã chuyển \(trip.currency.formatCompact(balance.settledDelta))"
+                                    : "Đã nhận \(trip.currency.formatCompact(abs(balance.settledDelta)))"
+                                Text(deltaText)
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(trip.accentColor)
+                            }
                         }
                         Spacer()
 
+                        let isSettled = abs(balance.net) <= eps
                         let isPositive = balance.net >= 0
-                        let prefix = isPositive ? "+" : "-"
-                        Text("\(prefix)\(trip.currency.format(abs(balance.net)))")
+                        let netText = isSettled
+                            ? trip.currency.format(0)
+                            : "\(isPositive ? "+" : "-")\(trip.currency.format(abs(balance.net)))"
+                        Text(netText)
                             .font(.subheadline.weight(.bold).monospacedDigit())
-                            .foregroundStyle(abs(balance.net) < 1 ? Color.secondary : (isPositive ? Color.green : Color.red))
+                            .foregroundStyle(isSettled ? Color.secondary : (isPositive ? Color.green : Color.red))
                     }
                     .padding(.vertical, 4)
                 }
@@ -477,16 +517,51 @@ struct TripSummaryView: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("Đề xuất chuyển khoản (tối giản)")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                HStack {
+                    Text("Đề xuất chuyển khoản (tối giản)")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+
+                    Spacer()
+
+                    if trip.currency == .vnd && !result.transfers.isEmpty {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                roundVNDTransfersToThousand.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: roundVNDTransfersToThousand ? "checkmark.circle.fill" : "circle")
+                                    .font(.caption2)
+                                Text("Làm tròn 1k")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .foregroundStyle(roundVNDTransfersToThousand ? .white : .secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(
+                                roundVNDTransfersToThousand ? trip.accentColor : AppTheme.tertiaryBackground,
+                                in: Capsule()
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
 
                 if result.transfers.isEmpty {
-                    Label("Mọi người đã cân bằng!", systemImage: "checkmark.seal.fill")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.green)
+                    Label(
+                        trip.settlements.isEmpty ? "Mọi người đã cân bằng!" : "Cả nhóm đã thanh toán xong!",
+                        systemImage: "checkmark.seal.fill"
+                    )
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.green)
                 } else {
                     ForEach(result.transfers) { transfer in
+                        let shownAmount = SettlementCalculator.displayTransferAmount(
+                            transfer.amount,
+                            currency: trip.currency,
+                            roundVNDToThousand: roundVNDTransfersToThousand
+                        )
                         HStack(spacing: 8) {
                             Text(transfer.from)
                                 .font(.subheadline.weight(.semibold))
@@ -496,13 +571,60 @@ struct TripSummaryView: View {
                             Text(transfer.to)
                                 .font(.subheadline.weight(.semibold))
                             Spacer()
-                            Text(trip.currency.format(transfer.amount))
+                            Text(trip.currency.format(shownAmount))
                                 .font(.subheadline.weight(.bold).monospacedDigit())
                                 .foregroundStyle(trip.accentColor)
+
+                            Button {
+                                recordSettlement(transfer)
+                            } label: {
+                                Text("Đã trả")
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .background(trip.accentColor, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 9)
                         .background(trip.accentColor.opacity(0.09), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                }
+            }
+
+            if !trip.settlements.isEmpty {
+                Divider()
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Đã thanh toán (\(trip.settlements.count))")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+
+                    ForEach(trip.settlements.sorted(by: { $0.date > $1.date })) { settlement in
+                        HStack(spacing: 8) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.green)
+                            Text("\(settlement.from) → \(settlement.to)")
+                                .font(.caption.weight(.semibold))
+                            Spacer()
+                            Text(trip.currency.format(settlement.amount))
+                                .font(.caption.weight(.bold).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                            Button {
+                                deleteSettlement(settlement)
+                            } label: {
+                                Text("Hoàn tác")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.orange)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(AppTheme.tertiaryBackground.opacity(0.65), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                     }
                 }
             }
@@ -600,17 +722,46 @@ struct TripSummaryView: View {
         try? modelContext.save()
     }
 
+    private func recordSettlement(_ transfer: SettlementTransfer) {
+        let record = RecordedSettlement(
+            from: transfer.from,
+            to: transfer.to,
+            amount: transfer.amount
+        )
+        trip.settlements.append(record)
+        try? modelContext.save()
+        showSummaryToast(
+            ToastMessage(
+                title: "Đã ghi nhận \(transfer.from) chuyển \(transfer.to)",
+                icon: "checkmark.circle.fill",
+                tint: .green,
+                canUndo: false
+            )
+        )
+    }
+
+    private func deleteSettlement(_ settlement: RecordedSettlement) {
+        trip.settlements.removeAll { $0.id == settlement.id }
+        try? modelContext.save()
+    }
+
     private func copySummaryText() {
-        let text = SettlementCalculator.summaryText(for: trip)
+        let text = SettlementCalculator.summaryText(for: trip, roundVNDToThousand: roundVNDTransfersToThousand)
         AppTheme.copyToClipboard(text)
-        toastDismissTask?.cancel()
-        withAnimation {
-            toast = ToastMessage(
+        showSummaryToast(
+            ToastMessage(
                 title: "Đã sao chép tóm tắt để dán vào Zalo",
                 icon: "checkmark.circle.fill",
                 tint: .green,
                 canUndo: false
             )
+        )
+    }
+
+    private func showSummaryToast(_ message: ToastMessage) {
+        toastDismissTask?.cancel()
+        withAnimation {
+            toast = message
         }
         toastDismissTask = Task {
             try? await Task.sleep(for: .seconds(2.8))
