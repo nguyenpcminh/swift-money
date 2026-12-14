@@ -97,9 +97,139 @@ enum AppTheme {
         pasteboard.setString(text, forType: .string)
         #endif
     }
+
+    static func dismissKeyboard() {
+        #if canImport(UIKit) && !os(watchOS)
+        UIApplication.shared.sendAction(
+            #selector(UIResponder.resignFirstResponder),
+            to: nil,
+            from: nil,
+            for: nil
+        )
+        #endif
+    }
 }
 
+#if os(iOS)
+private struct KeyboardDismissInstaller: UIViewRepresentable {
+    final class InstallerUIView: UIView {
+        var onAttach: ((UIView) -> Void)?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil {
+                onAttach?(self)
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        weak var attachedView: UIView?
+
+        lazy var tapRecognizer: UITapGestureRecognizer = {
+            let recognizer = UITapGestureRecognizer(target: self, action: #selector(handleTap))
+            recognizer.cancelsTouchesInView = false
+            recognizer.delegate = self
+            return recognizer
+        }()
+
+        func attachIfNeeded(from view: UIView) {
+            var responder: UIResponder? = view
+            while let current = responder {
+                if let vc = current as? UIViewController, let targetView = vc.view {
+                    if attachedView !== targetView {
+                        detach()
+                        targetView.addGestureRecognizer(tapRecognizer)
+                        attachedView = targetView
+                    }
+                    return
+                }
+                responder = current.next
+            }
+        }
+
+        func detach() {
+            attachedView?.removeGestureRecognizer(tapRecognizer)
+            attachedView = nil
+        }
+
+        @objc func handleTap() {
+            AppTheme.dismissKeyboard()
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            var current: UIView? = touch.view
+            while let view = current {
+                if view is UITextField || view is UITextView {
+                    return false
+                }
+                current = view.superview
+            }
+            return true
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIView(context: Context) -> InstallerUIView {
+        let view = InstallerUIView(frame: .zero)
+        view.isHidden = true
+        view.isUserInteractionEnabled = false
+        let coordinator = context.coordinator
+        view.onAttach = { [weak coordinator] host in
+            coordinator?.attachIfNeeded(from: host)
+        }
+        return view
+    }
+
+    func updateUIView(_ uiView: InstallerUIView, context: Context) {
+        let coordinator = context.coordinator
+        uiView.onAttach = { [weak coordinator] host in
+            coordinator?.attachIfNeeded(from: host)
+        }
+        if uiView.window != nil {
+            coordinator.attachIfNeeded(from: uiView)
+        }
+    }
+
+    static func dismantleUIView(_ uiView: InstallerUIView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+}
+#endif
+
 extension View {
+    @ViewBuilder
+    func dismissKeyboardOnTapOutside() -> some View {
+        #if os(iOS)
+        self.background(
+            KeyboardDismissInstaller()
+                .frame(width: 0, height: 0)
+        )
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder
+    func keyboardDoneToolbar() -> some View {
+        #if os(iOS)
+        self.toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Xong") {
+                    AppTheme.dismissKeyboard()
+                }
+                .fontWeight(.semibold)
+            }
+        }
+        #else
+        self
+        #endif
+    }
+
     @ViewBuilder
     func inlineNavigationTitleDisplayMode() -> some View {
         #if os(iOS)

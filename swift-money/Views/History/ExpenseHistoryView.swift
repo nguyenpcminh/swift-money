@@ -164,6 +164,7 @@ struct ExpenseHistoryView: View {
                     }
                     .insetGroupedListStyleIfAvailable()
                     .scrollContentBackground(.hidden)
+                    .scrollDismissesKeyboard(.interactively)
                 }
             }
 
@@ -178,6 +179,8 @@ struct ExpenseHistoryView: View {
                 .zIndex(10)
             }
         }
+        .dismissKeyboardOnTapOutside()
+        .keyboardDoneToolbar()
         .animation(.spring(response: 0.28, dampingFraction: 0.85), value: toast)
         .onAppear {
             referenceDate = Date()

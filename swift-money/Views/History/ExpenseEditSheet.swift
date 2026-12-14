@@ -170,6 +170,9 @@ struct ExpenseEditSheet: View {
                     }
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
+            .dismissKeyboardOnTapOutside()
+            .keyboardDoneToolbar()
             .navigationTitle("Sửa khoản chi")
             .inlineNavigationTitleDisplayMode()
             .toolbar {

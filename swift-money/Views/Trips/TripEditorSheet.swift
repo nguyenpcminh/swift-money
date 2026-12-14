@@ -174,6 +174,9 @@ struct TripEditorSheet: View {
                     }
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
+            .dismissKeyboardOnTapOutside()
+            .keyboardDoneToolbar()
             .navigationTitle(isEditing ? "Sửa chuyến đi" : "Chuyến đi mới")
             .inlineNavigationTitleDisplayMode()
             .toolbar {

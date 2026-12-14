@@ -102,6 +102,9 @@ struct SplitConfigSheet: View {
                     customSplitSection
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
+            .dismissKeyboardOnTapOutside()
+            .keyboardDoneToolbar()
             .navigationTitle("Chia tiền")
             .inlineNavigationTitleDisplayMode()
             .toolbar {

@@ -249,6 +249,8 @@ struct QuickEntryView: View {
                 .zIndex(10)
             }
         }
+        .dismissKeyboardOnTapOutside()
+        .keyboardDoneToolbar()
         .animation(.spring(response: 0.28, dampingFraction: 0.85), value: showSmartInput)
         .animation(.spring(response: 0.3, dampingFraction: 0.85), value: toast)
         .sensoryFeedback(.success, trigger: saveFeedbackCount)
@@ -1144,6 +1146,7 @@ struct QuickEntryView: View {
     private func dismissKeyboardIfNeeded() {
         smartInputFocused = false
         noteFocused = false
+        AppTheme.dismissKeyboard()
     }
 
     private func shortDateLabel(_ date: Date) -> String {
