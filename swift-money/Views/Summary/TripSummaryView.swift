@@ -1,0 +1,636 @@
+import Charts
+import Foundation
+import SwiftData
+import SwiftUI
+import UniformTypeIdentifiers
+
+private struct TripCSVExport: Transferable {
+    let filename: String
+    let csvContent: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .commaSeparatedText) { item in
+            Data(item.csvContent.utf8)
+        }
+        .suggestedFileName { item in
+            "\(item.filename).csv"
+        }
+    }
+}
+
+struct TripSummaryView: View {
+    @Environment(\.modelContext) private var modelContext
+
+    let trip: Trip
+    let onOpenTrips: () -> Void
+    let onOpenTripSettings: () -> Void
+    let onSwitchToQuickEntry: () -> Void
+    let onCreateNewTrip: () -> Void
+
+    @State private var showEndTripSheet = false
+    @State private var toast: ToastMessage?
+    @State private var toastDismissTask: Task<Void, Never>?
+
+    private struct CategoryStat: Identifiable {
+        var id: ExpenseCategory { category }
+        let category: ExpenseCategory
+        let total: Double
+        let percentage: Double
+    }
+
+    private struct DailyStat: Identifiable {
+        let id: Date
+        let date: Date
+        let label: String
+        let total: Double
+    }
+
+    private var categoryStats: [CategoryStat] {
+        let total = trip.totalSpent
+        guard total > 0 else { return [] }
+
+        let grouped = Dictionary(grouping: trip.expenses, by: { $0.category })
+        return grouped
+            .map { category, items in
+                let sum = items.reduce(0) { $0 + $1.amount }
+                return CategoryStat(
+                    category: category,
+                    total: sum,
+                    percentage: sum / total
+                )
+            }
+            .sorted { $0.total > $1.total }
+    }
+
+    private var dailyStats: [DailyStat] {
+        let calendar = Calendar.current
+        let grouped = Dictionary(grouping: trip.expenses) { calendar.startOfDay(for: $0.date) }
+        return grouped.keys.sorted().map { day in
+            let sum = (grouped[day] ?? []).reduce(0) { $0 + $1.amount }
+            let label = day.formatted(.dateTime.day().month())
+            return DailyStat(id: day, date: day, label: label, total: sum)
+        }
+    }
+
+    private var dateRangeText: String {
+        let start = trip.startDate.formatted(.dateTime.day().month())
+        if let end = trip.endDate {
+            let endStr = end.formatted(.dateTime.day().month())
+            return "\(start) – \(endStr)"
+        }
+        return "Từ \(start)"
+    }
+
+    private var safeCSVFilename: String {
+        let cleaned = trip.name
+            .replacingOccurrences(of: " ", with: "-")
+            .replacingOccurrences(of: "/", with: "-")
+        return cleaned.isEmpty ? "chi-tieu" : cleaned
+    }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            AppTheme.groupedBackground.ignoresSafeArea()
+
+            VStack(spacing: 10) {
+                TripPillHeader(trip: trip, onTapTrip: onOpenTrips) {
+                    shareMenuButton
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 6)
+
+                ScrollView {
+                    VStack(spacing: 14) {
+                        if trip.isArchived {
+                            endedTripBannerCard
+                        }
+
+                        heroSummaryCard
+
+                        if trip.expenses.isEmpty {
+                            emptySummaryCard
+                        } else {
+                            categoryBreakdownCard
+                            dailyChartCard
+
+                            if trip.isGroupTrip {
+                                groupSettlementCard
+                            }
+                        }
+
+                        if !trip.isArchived {
+                            endTripActionCard
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 24)
+                }
+            }
+
+            if let toast {
+                UndoToastView(
+                    message: toast,
+                    onUndo: nil,
+                    onDismiss: { dismissToast() }
+                )
+                .padding(.top, 52)
+                .padding(.horizontal, 16)
+                .zIndex(10)
+            }
+        }
+        .animation(.spring(response: 0.28, dampingFraction: 0.85), value: toast)
+        .sheet(isPresented: $showEndTripSheet) {
+            EndTripSheet(trip: trip, onCreateNewTrip: onCreateNewTrip)
+        }
+    }
+
+    // MARK: - Header Share Menu
+
+    private var shareMenuButton: some View {
+        Menu {
+            Button {
+                copySummaryText()
+            } label: {
+                Label("Sao chép tóm tắt Zalo", systemImage: "doc.on.doc")
+            }
+
+            ShareLink(item: SettlementCalculator.summaryText(for: trip)) {
+                Label("Chia sẻ tóm tắt", systemImage: "square.and.arrow.up")
+            }
+
+            ShareLink(
+                item: TripCSVExport(
+                    filename: safeCSVFilename,
+                    csvContent: SettlementCalculator.csvText(for: trip)
+                ),
+                preview: SharePreview("\(trip.name).csv", icon: Image(systemName: "tablecells"))
+            ) {
+                Label("Xuất file CSV", systemImage: "tablecells")
+            }
+
+            Divider()
+
+            Button {
+                onOpenTripSettings()
+            } label: {
+                Label("Cài đặt chuyến đi", systemImage: "slider.horizontal.3")
+            }
+
+            if !trip.isArchived {
+                Button {
+                    showEndTripSheet = true
+                } label: {
+                    Label("Kết thúc chuyến đi", systemImage: "flag.checkered")
+                }
+            } else {
+                Button {
+                    reopenTrip()
+                } label: {
+                    Label("Mở lại chuyến đi", systemImage: "arrow.uturn.backward")
+                }
+            }
+        } label: {
+            Image(systemName: "square.and.arrow.up")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(trip.accentColor)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(trip.accentColor.opacity(0.14), in: Capsule())
+        }
+    }
+
+    // MARK: - Cards
+
+    private var heroSummaryCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top) {
+                HStack(spacing: 10) {
+                    Text(trip.emoji)
+                        .font(.system(size: 32))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(trip.name)
+                            .font(.headline.weight(.bold))
+                        Text(dateRangeText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Spacer()
+
+                Button {
+                    onOpenTripSettings()
+                } label: {
+                    Image(systemName: "pencil")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.secondary)
+                        .padding(8)
+                        .background(AppTheme.tertiaryBackground, in: Circle())
+                }
+                .buttonStyle(.plain)
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Tổng chi tiêu")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+
+                Text(trip.currency.format(trip.totalSpent))
+                    .font(.system(size: 34, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(.primary)
+                    .minimumScaleFactor(0.6)
+                    .lineLimit(1)
+
+                if trip.currency != .vnd {
+                    Text("≈ \(CurrencyCode.vnd.format(trip.totalSpentVND))")
+                        .font(.subheadline.weight(.medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            HStack(spacing: 8) {
+                statPill(title: "Số khoản", value: "\(trip.expenses.count)")
+                statPill(title: "TB / ngày", value: trip.currency.formatCompact(trip.dailyAverage))
+
+                if let remaining = trip.remainingBudget {
+                    statPill(
+                        title: remaining >= 0 ? "Còn lại" : "Vượt mức",
+                        value: trip.currency.formatCompact(abs(remaining)),
+                        valueColor: remaining >= 0 ? .green : .red
+                    )
+                }
+            }
+
+            if let progress = trip.budgetProgress {
+                VStack(spacing: 6) {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule()
+                                .fill(AppTheme.tertiaryBackground)
+                            Capsule()
+                                .fill(progressColor(progress))
+                                .frame(width: min(geo.size.width, max(0, geo.size.width * progress)))
+                                .animation(.easeOut(duration: 0.35), value: progress)
+                        }
+                    }
+                    .frame(height: 8)
+
+                    HStack {
+                        Text("Đã dùng \(Int((progress * 100).rounded()))% ngân sách")
+                        Spacer()
+                        Text(trip.currency.format(trip.budget))
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                }
+            } else {
+                Button {
+                    onOpenTripSettings()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "plus.circle.fill")
+                        Text("Đặt ngân sách dự kiến")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(trip.accentColor)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(trip.accentColor.opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(16)
+        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private func statPill(title: String, value: String, valueColor: Color = .primary) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.subheadline.weight(.bold).monospacedDigit())
+                .foregroundStyle(valueColor)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(AppTheme.tertiaryBackground.opacity(0.65), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var emptySummaryCard: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "chart.pie")
+                .font(.system(size: 38))
+                .foregroundStyle(.secondary)
+            Text("Chưa có dữ liệu thống kê")
+                .font(.headline)
+            Text("Nhập vài khoản chi để xem biểu đồ danh mục, chi theo ngày và chia tiền nhóm.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Button {
+                onSwitchToQuickEntry()
+            } label: {
+                Label("Nhập khoản chi đầu tiên", systemImage: "bolt.fill")
+                    .font(.subheadline.weight(.semibold))
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(trip.accentColor)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(24)
+        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private var categoryBreakdownCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Theo danh mục")
+                .font(.headline.weight(.bold))
+
+            if let top = categoryStats.first {
+                Chart(categoryStats) { item in
+                    SectorMark(
+                        angle: .value("Chi", item.total),
+                        innerRadius: .ratio(0.62),
+                        angularInset: 2
+                    )
+                    .cornerRadius(4)
+                    .foregroundStyle(item.category.color)
+                }
+                .frame(height: 190)
+                .chartBackground { proxy in
+                    GeometryReader { geo in
+                        if let plotFrame = proxy.plotFrame {
+                            let frame = geo[plotFrame]
+                            VStack(spacing: 2) {
+                                Image(systemName: top.category.icon)
+                                    .font(.title3.weight(.semibold))
+                                    .foregroundStyle(top.category.color)
+                                Text(top.category.shortTitle)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                Text("\(Int((top.percentage * 100).rounded()))%")
+                                    .font(.headline.weight(.bold).monospacedDigit())
+                            }
+                            .position(x: frame.midX, y: frame.midY)
+                        }
+                    }
+                }
+            }
+
+            VStack(spacing: 10) {
+                ForEach(categoryStats) { item in
+                    HStack(spacing: 10) {
+                        Circle()
+                            .fill(item.category.color)
+                            .frame(width: 10, height: 10)
+
+                        Text(item.category.title)
+                            .font(.subheadline.weight(.medium))
+
+                        Spacer()
+
+                        Text("\(Int((item.percentage * 100).rounded()))%")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .frame(width: 38, alignment: .trailing)
+
+                        Text(trip.currency.format(item.total))
+                            .font(.subheadline.weight(.bold).monospacedDigit())
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private var dailyChartCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Chi tiêu theo ngày")
+                .font(.headline.weight(.bold))
+
+            Chart(dailyStats) { day in
+                BarMark(
+                    x: .value("Ngày", day.label),
+                    y: .value("Chi", day.total)
+                )
+                .foregroundStyle(trip.accentColor.gradient)
+                .cornerRadius(6)
+            }
+            .frame(height: 165)
+            .chartYAxis {
+                AxisMarks(position: .leading) { value in
+                    AxisGridLine()
+                    AxisValueLabel {
+                        if let amount = value.as(Double.self) {
+                            Text(trip.currency.formatCompact(amount))
+                                .font(.caption2)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private var groupSettlementCard: some View {
+        let result = SettlementCalculator.calculate(for: trip)
+
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Chia tiền nhóm")
+                    .font(.headline.weight(.bold))
+                Spacer()
+                Text("\(trip.participants.count) thành viên")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+
+            VStack(spacing: 8) {
+                ForEach(result.balances) { balance in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(balance.name)
+                                .font(.subheadline.weight(.semibold))
+                            Text("Đã trả \(trip.currency.formatCompact(balance.paid)) · Phần \(trip.currency.formatCompact(balance.share))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+
+                        let isPositive = balance.net >= 0
+                        let prefix = isPositive ? "+" : "-"
+                        Text("\(prefix)\(trip.currency.format(abs(balance.net)))")
+                            .font(.subheadline.weight(.bold).monospacedDigit())
+                            .foregroundStyle(abs(balance.net) < 1 ? Color.secondary : (isPositive ? Color.green : Color.red))
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Đề xuất chuyển khoản (tối giản)")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                if result.transfers.isEmpty {
+                    Label("Mọi người đã cân bằng!", systemImage: "checkmark.seal.fill")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.green)
+                } else {
+                    ForEach(result.transfers) { transfer in
+                        HStack(spacing: 8) {
+                            Text(transfer.from)
+                                .font(.subheadline.weight(.semibold))
+                            Image(systemName: "arrow.right")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(trip.accentColor)
+                            Text(transfer.to)
+                                .font(.subheadline.weight(.semibold))
+                            Spacer()
+                            Text(trip.currency.format(transfer.amount))
+                                .font(.subheadline.weight(.bold).monospacedDigit())
+                                .foregroundStyle(trip.accentColor)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(trip.accentColor.opacity(0.09), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                }
+            }
+
+            Button {
+                copySummaryText()
+            } label: {
+                Label("Sao chép chia tiền (Zalo / Messenger)", systemImage: "doc.on.doc.fill")
+                    .font(.subheadline.weight(.bold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 11)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(trip.accentColor)
+        }
+        .padding(16)
+        .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private var endedTripBannerCard: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "flag.checkered.circle.fill")
+                .font(.title2)
+                .foregroundStyle(trip.accentColor)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Chuyến đi đã kết thúc")
+                    .font(.subheadline.weight(.bold))
+                if let endDate = trip.endDate {
+                    Text("Chốt sổ ngày \(endDate.formatted(.dateTime.day().month().year()))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 6) {
+                Button("Mở lại") {
+                    reopenTrip()
+                }
+                .font(.caption.weight(.semibold))
+                .buttonStyle(.bordered)
+                .tint(trip.accentColor)
+
+                Button("Chuyến mới") {
+                    onCreateNewTrip()
+                }
+                .font(.caption.weight(.bold))
+                .buttonStyle(.borderedProminent)
+                .tint(trip.accentColor)
+            }
+        }
+        .padding(14)
+        .background(trip.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private var endTripActionCard: some View {
+        Button {
+            showEndTripSheet = true
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "flag.checkered")
+                    .font(.headline.weight(.semibold))
+                    .foregroundStyle(trip.accentColor)
+                    .frame(width: 40, height: 40)
+                    .background(trip.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Kết thúc chuyến đi")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.primary)
+                    Text("Chốt sổ, khoá nhập nhầm và lưu vào lịch sử chuyến đi")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(14)
+            .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Helpers
+
+    private func reopenTrip() {
+        trip.isArchived = false
+        try? modelContext.save()
+    }
+
+    private func copySummaryText() {
+        let text = SettlementCalculator.summaryText(for: trip)
+        AppTheme.copyToClipboard(text)
+        toastDismissTask?.cancel()
+        withAnimation {
+            toast = ToastMessage(
+                title: "Đã sao chép tóm tắt để dán vào Zalo",
+                icon: "checkmark.circle.fill",
+                tint: .green,
+                canUndo: false
+            )
+        }
+        toastDismissTask = Task {
+            try? await Task.sleep(for: .seconds(2.8))
+            guard !Task.isCancelled else { return }
+            withAnimation {
+                toast = nil
+            }
+        }
+    }
+
+    private func dismissToast() {
+        toastDismissTask?.cancel()
+        withAnimation {
+            toast = nil
+        }
+    }
+
+    private func progressColor(_ progress: Double) -> Color {
+        if progress > 1.0 { return .red }
+        if progress >= 0.8 { return .orange }
+        return trip.accentColor
+    }
+}
